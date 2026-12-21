@@ -1,0 +1,7 @@
+## Interface: 30300
+## Title: Autopsy
+## Notes: Per-addon CPU time per frame and memory churn. /autopsy
+## Version: 1.0
+## OptionalDeps: ElvUI
+
+Autopsy.lua
