@@ -95,4 +95,16 @@ for name, f in pairs(made) do
 end
 callback()
 assert(skinned == 3)
+
+-- without profiling: CPU-only windows say so and stay empty, Addons still shows memory
+function GetCVar() return "0" end
+memory = 1000
+SlashCmdList.AUTOPSY("2") -- restarts the open windows
+for _, name in ipairs(all) do update(name) end
+memory = 1500
+for _, name in ipairs(all) do update(name) end
+for _, name in ipairs(all) do assert(made[name].strings[1].text:find("needs profiling", 1, true), name) end
+assert(column("AutopsyFrame", 2) == "ms/frame\n-" and column("AutopsyFrame", 4) == "KB/2s\n500.0")
+assert(column("AutopsyScriptsFrame", 1) == "" and column("AutopsyFramesFrame", 1) == "")
+for _, name in ipairs(all) do made[name].scripts.OnHide() end
 print("ok")

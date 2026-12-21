@@ -6,13 +6,41 @@ local function Log(msg) DEFAULT_CHAT_FRAME:AddMessage(TAG .. " " .. msg) end
 
 local interval = 5
 local windows = {}
-local E -- set when ElvUI skins the windows
+local style = { pad = 10, accent = "|cffffd200" } -- Blizzard's title yellow; skin() overrides it
 
 local function profiling()
 	return GetCVar("scriptProfile") == "1"
 end
 
 local NEEDS_PROFILING = "\nCPU needs profiling: /au profile (reloads UI)"
+
+-- cumulative counter to the amount since the last sample; a first sample counts as 0
+local function delta(last, key, now)
+	local used = math.max(0, now - (last[key] or now))
+	last[key] = now
+	return used
+end
+
+-- ms used over the measuring interval to ms/frame and %frame
+local function rates(w, ms)
+	return ms / w.frames, ms / (w.total * 10)
+end
+
+local function cells(msPerFrame, percent)
+	return string.format("%.3f", msPerFrame), string.format("%.1f", percent)
+end
+
+local sortKey
+local function larger(a, b)
+	if a[sortKey] ~= b[sortKey] then return a[sortKey] > b[sortKey] end
+	return a.name < b.name
+end
+
+-- largest first, ties by name
+local function rank(list, key)
+	sortKey = key
+	table.sort(list, larger)
+end
 
 local function render(w)
 	local _, size = w.cols[1]:GetFont()
@@ -21,23 +49,19 @@ local function render(w)
 	for i, column in ipairs(w.cols) do
 		column:SetWidth(w.widths[i] * scale)
 		width = width + w.widths[i] * scale
-	end
-	local pad = E and 8 or 10
-	w.header:SetPoint("TOPLEFT", w.frame, "TOPLEFT", pad, -pad)
-	w.header:SetWidth(width - 30)
-	w.frame:SetWidth(2 * pad + width)
-
-	local accent = E and E.media.hexvaluecolor or "|cffffd200" -- Blizzard's title yellow
-	for i, column in ipairs(w.cols) do
 		local out = {}
 		for j, line in ipairs(w.lines) do
 			local cell = line[i] or ""
 			if i == 1 and #cell > NAME_CHARS then cell = cell:sub(1, NAME_CHARS - 3) .. "..." end
-			out[j] = line.title and cell ~= "" and accent .. cell .. "|r" or cell
+			out[j] = line.title and cell ~= "" and style.accent .. cell .. "|r" or cell
 		end
 		column:SetText(table.concat(out, "\n"))
 	end
-	w.frame:SetHeight((E and 22 or 26) + w.header:GetHeight() + w.cols[1]:GetHeight())
+	local pad = style.pad
+	w.header:SetPoint("TOPLEFT", w.frame, "TOPLEFT", pad, -pad)
+	w.header:SetWidth(width - 30)
+	w.frame:SetWidth(2 * pad + width)
+	w.frame:SetHeight(2 * pad + 6 + w.header:GetHeight() + w.cols[1]:GetHeight())
 end
 
 -- The client re-anchors a dragged frame to whichever point is nearest; put it back on
@@ -57,7 +81,8 @@ local function restart(w)
 	render(w)
 end
 
--- reset() takes the baseline, publish() fills the header and w.lines, tick() (optional) runs every second
+-- reset() takes the baseline, publish(headline) fills the header and w.lines.
+-- Optional: tick() runs every second, stop() on hide, cpuOnly skips publish() without profiling.
 local function makeWindow(name, title, x, widths)
 	local w = { title = title, widths = widths, cols = {}, lines = {} }
 	local f = CreateFrame("Frame", name, UIParent)
@@ -114,10 +139,19 @@ local function makeWindow(name, title, x, widths)
 			w.sinceTick = 0
 		end
 		if done then
-			w.publish()
+			local headline = string.format("%s: %.1f ms/frame", w.title, w.total * 1000 / w.frames)
+			if w.cpuOnly and not profiling() then
+				w.header:SetText(headline .. NEEDS_PROFILING)
+				w.lines = {}
+			else
+				w.publish(headline)
+			end
 			render(w)
 			w.frames, w.total = 0, 0
 		end
+	end)
+	f:SetScript("OnHide", function()
+		if w.stop then w.stop() end
 	end)
 	windows[#windows + 1] = w
 	return w
@@ -129,20 +163,14 @@ local sortBy = "cpu"
 local lastCPU, lastMem, churn, rows = {}, {}, {}, {}
 
 local function addonLines()
-	local key = profiling() and sortBy or "mem"
-	table.sort(rows, function(a, b)
-		if a[key] ~= b[key] then return a[key] > b[key] end
-		return a.name < b.name
-	end)
+	local prof = profiling()
+	rank(rows, prof and sortBy or "mem")
 	main.lines = { { "Addon", "ms/frame", "%frame", "KB/" .. interval .. "s", title = true } }
 	for i = 1, math.min(ROWS, #rows) do
 		local r = rows[i]
-		main.lines[i + 1] = {
-			r.name,
-			profiling() and string.format("%.3f", r.cpu) or "-",
-			profiling() and string.format("%.1f", r.pct) or "-",
-			string.format("%.1f", r.mem),
-		}
+		local ms, pct = "-", "-"
+		if prof then ms, pct = cells(r.cpu, r.pct) end
+		main.lines[i + 1] = { r.name, ms, pct, string.format("%.1f", r.mem) }
 	end
 end
 
@@ -152,49 +180,46 @@ function main.tick()
 	UpdateAddOnMemoryUsage()
 	for i = 1, GetNumAddOns() do
 		if IsAddOnLoaded(i) then
-			local now = GetAddOnMemoryUsage(i)
-			churn[i] = (churn[i] or 0) + math.max(0, now - (lastMem[i] or now))
-			lastMem[i] = now
+			churn[i] = (churn[i] or 0) + delta(lastMem, i, GetAddOnMemoryUsage(i))
 		end
 	end
+end
+
+-- Refreshes the client's counters; fn(i, ms) per loaded addon, returns the sum.
+local function addonCPU(last, fn)
+	if profiling() then UpdateAddOnCPUUsage() end
+	local sum = 0
+	for i = 1, GetNumAddOns() do
+		if IsAddOnLoaded(i) then
+			local used = delta(last, i, GetAddOnCPUUsage(i))
+			sum = sum + used
+			if fn then fn(i, used) end
+		end
+	end
+	return sum
 end
 
 function main.reset()
 	lastCPU, lastMem, churn, rows = {}, {}, {}, {}
 	main.tick()
-	if profiling() then UpdateAddOnCPUUsage() end
-	for i = 1, GetNumAddOns() do
-		if IsAddOnLoaded(i) then lastCPU[i] = GetAddOnCPUUsage(i) end
-	end
+	addonCPU(lastCPU)
 end
 
 -- shortcut: shared libraries (Ace3 etc.) are billed by the client to whichever addon loaded them.
-function main.publish()
-	if profiling() then UpdateAddOnCPUUsage() end
+function main.publish(headline)
 	rows = {}
-	local sum = 0
-	for i = 1, GetNumAddOns() do
-		if IsAddOnLoaded(i) then
-			local now = GetAddOnCPUUsage(i) -- cumulative ms
-			local used = math.max(0, now - (lastCPU[i] or now))
-			lastCPU[i] = now
-			sum = sum + used
-			rows[#rows + 1] = {
-				name = GetAddOnInfo(i),
-				cpu = used / main.frames,
-				pct = used / (main.total * 10),
-				mem = churn[i] or 0,
-			}
-		end
-	end
+	local sum = addonCPU(lastCPU, function(i, used)
+		local ms, pct = rates(main, used)
+		rows[#rows + 1] = { name = GetAddOnInfo(i), cpu = ms, pct = pct, mem = churn[i] or 0 }
+	end)
 	churn = {}
-	local line = string.format("Autopsy: %.1f ms/frame", main.total * 1000 / main.frames)
 	if profiling() then
-		line = line .. string.format(", addons %.2f ms (%.1f%%)\nRight-click: sort by CPU/memory", sum / main.frames, sum / (main.total * 10))
+		local ms, pct = rates(main, sum)
+		headline = headline .. string.format(", addons %.2f ms (%.1f%%)\nRight-click: sort by CPU/memory", ms, pct)
 	else
-		line = line .. NEEDS_PROFILING
+		headline = headline .. NEEDS_PROFILING
 	end
-	main.header:SetText(line)
+	main.header:SetText(headline)
 	addonLines()
 end
 
@@ -208,42 +233,24 @@ end)
 
 ------------------------------------------------------------------ all UI script time
 local scripts = makeWindow("AutopsyScriptsFrame", "UI scripts", -670, { 200, 80, 60 })
+scripts.cpuOnly = true
 local lastScript, lastAddon = 0, {}
-
-local function addonTotal()
-	UpdateAddOnCPUUsage()
-	local sum = 0
-	for i = 1, GetNumAddOns() do
-		if IsAddOnLoaded(i) then
-			local now = GetAddOnCPUUsage(i)
-			sum = sum + math.max(0, now - (lastAddon[i] or now))
-			lastAddon[i] = now
-		end
-	end
-	return sum
-end
 
 function scripts.reset()
 	lastAddon = {}
-	addonTotal()
+	addonCPU(lastAddon)
 	lastScript = GetScriptCPUUsage()
 end
 
-function scripts.publish()
-	local addons = addonTotal()
+function scripts.publish(headline)
+	local addons = addonCPU(lastAddon)
 	local now = GetScriptCPUUsage()
 	local all = math.max(0, now - lastScript)
 	lastScript = now
-	local line = string.format("UI scripts: %.1f ms/frame", scripts.total * 1000 / scripts.frames)
-	if not profiling() then
-		scripts.header:SetText(line .. NEEDS_PROFILING)
-		scripts.lines = {}
-		return
-	end
 	local function row(label, used)
-		return { label, string.format("%.3f", used / scripts.frames), string.format("%.1f", used / (scripts.total * 10)) }
+		return { label, cells(rates(scripts, used)) }
 	end
-	scripts.header:SetText(line)
+	scripts.header:SetText(headline)
 	scripts.lines = {
 		{ "Script time", "ms/frame", "%frame", title = true },
 		row("All UI scripts", all),
@@ -254,6 +261,7 @@ end
 
 ------------------------------------------------------------------ frames and events
 local hot = makeWindow("AutopsyFramesFrame", "Frames and events", 250, { 230, 70, 60, 60 })
+hot.cpuOnly = true
 local frameTime, frameCalls = {}, {}
 -- the client cannot list event names, so collect them as they fire
 local eventTime, eventCalls = {}, {}
@@ -305,45 +313,32 @@ end
 
 local function section(title, byName)
 	local list = {}
-	for name, v in pairs(byName) do
-		list[#list + 1] = { name = name, time = v[1], calls = v[2] }
+	for _, entry in pairs(byName) do
+		list[#list + 1] = entry
 	end
-	table.sort(list, function(a, b)
-		if a.time ~= b.time then return a.time > b.time end
-		return a.name < b.name
-	end)
+	rank(list, "time")
 	hot.lines[#hot.lines + 1] = { title, "ms/frame", "%frame", "calls/s", title = true }
 	for i = 1, math.min(TOP, #list) do
 		local r = list[i]
-		hot.lines[#hot.lines + 1] = {
-			r.name,
-			string.format("%.3f", r.time / hot.frames),
-			string.format("%.1f", r.time / (hot.total * 10)),
-			string.format("%.0f", r.calls / hot.total),
-		}
+		local ms, pct = cells(rates(hot, r.time))
+		hot.lines[#hot.lines + 1] = { r.name, ms, pct, string.format("%.0f", r.calls / hot.total) }
 	end
 end
 
 local function add(byName, name, time, calls)
 	if time > 0 or calls > 0 then
-		local v = byName[name] or { 0, 0 }
-		v[1], v[2] = v[1] + time, v[2] + calls
-		byName[name] = v
+		local entry = byName[name] or { name = name, time = 0, calls = 0 }
+		entry.time, entry.calls = entry.time + time, entry.calls + calls
+		byName[name] = entry
 	end
 end
 
-function hot.publish()
-	local line = string.format("Frames and events: %.1f ms/frame", hot.total * 1000 / hot.frames)
+function hot.publish(headline)
+	hot.header:SetText(headline)
 	hot.lines = {}
-	if not profiling() then
-		hot.header:SetText(line .. NEEDS_PROFILING)
-		return
-	end
-	hot.header:SetText(line)
-
 	local byFrame, byEvent = {}, {}
 	scanFrames(function(frame, time, calls)
-		if time > 0 or calls > 0 then add(byFrame, label(frame), time, calls) end
+		if time > 0 or calls > 0 then add(byFrame, label(frame), time, calls) end -- label() only for active frames
 	end)
 	for event in pairs(eventTime) do
 		local time, calls = eventUsage(event)
@@ -355,7 +350,10 @@ function hot.publish()
 	section("Event", byEvent)
 end
 
-hot.frame:SetScript("OnHide", function() listener:UnregisterAllEvents() end)
+function hot.stop()
+	listener:UnregisterAllEvents()
+	frameTime, frameCalls = {}, {} -- one entry per UI frame; reset() rebuilds them
+end
 
 ------------------------------------------------------------------ commands, skin
 local commands = { addons = main, scripts = scripts, frames = hot }
@@ -376,16 +374,12 @@ local function PrintHelp()
 end
 
 local function toggleAll()
-	local hidden
+	local show
 	for _, w in ipairs(windows) do
-		if not w.frame:IsShown() then hidden = true end
+		show = show or not w.frame:IsShown()
 	end
 	for _, w in ipairs(windows) do
-		if not hidden then
-			w.frame:Hide()
-		elseif not w.frame:IsShown() then
-			w.frame:Show()
-		end
+		if show then w.frame:Show() else w.frame:Hide() end
 	end
 end
 
@@ -419,7 +413,8 @@ SlashCmdList["AUTOPSY"] = function(msg)
 end
 
 local function skin()
-	E = unpack(ElvUI)
+	local E = unpack(ElvUI)
+	style.pad, style.accent = 8, E.media.hexvaluecolor or style.accent
 	local S = E:GetModule("Skins")
 	for _, w in ipairs(windows) do
 		w.frame:SetTemplate("Transparent")
