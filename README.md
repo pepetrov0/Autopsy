@@ -24,7 +24,7 @@ Autopsy is a small in-game profiler for World of Warcraft: Wrath of the Lich Kin
 
 ## Installation
 
-1. Download or clone this repository.
+1. Download the source archive of the [latest release](https://github.com/pepetrov0/Autopsy/releases/latest), or clone this repository.
 2. Put the folder in `Interface/AddOns/`, and make sure it is named `Autopsy`.
 3. Restart the game client and enable **Autopsy** in the AddOns list.
 
