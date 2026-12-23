@@ -2,7 +2,7 @@
 ## Title: Autopsy
 ## Notes: Per-addon CPU time per frame and memory churn. /au, /autopsy
 ## Author: Petar Petrov
-## Version: 1.0.0
+## Version: 1.0.1
 ## OptionalDeps: ElvUI
 
 Autopsy.lua

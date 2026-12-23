@@ -85,3 +85,7 @@ lua5.1 test.lua
 ```
 
 It prints `ok` when everything passes.
+
+## License
+
+[MIT](LICENSE)
