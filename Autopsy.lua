@@ -81,6 +81,23 @@ local function restart(w)
 	render(w)
 end
 
+-- 3.3.5 can leave children beneath their parent: take the leader's strata and level (one up
+-- if it is the parent) and restack them all. leader == frame restacks in place.
+local function Follow(frame, leader)
+	local function Place(f, strata, level)
+		local old, children, offsets = f:GetFrameLevel(), { f:GetChildren() }, {}
+		for i, child in ipairs(children) do -- read before moving anything
+			offsets[i] = child:GetFrameLevel() - old
+			-- backdrops (ElvUI's, or marked .below) belong underneath
+			if child ~= f.backdrop and not child.below then offsets[i] = math.max(offsets[i], 1) end
+		end
+		f:SetFrameStrata(strata)
+		f:SetFrameLevel(level)
+		for i, child in ipairs(children) do Place(child, strata, math.max(level + offsets[i], 0)) end
+	end
+	Place(frame, leader:GetFrameStrata(), leader:GetFrameLevel() + (frame:GetParent() == leader and 1 or 0))
+end
+
 -- reset() takes the baseline, publish(headline) fills the header and w.lines.
 -- Optional: tick() runs every second, stop() on hide, cpuOnly skips publish() without profiling.
 local function makeWindow(name, title, x, widths)
@@ -100,6 +117,7 @@ local function makeWindow(name, title, x, widths)
 	f:SetBackdropColor(0.09, 0.09, 0.19)
 	f:SetClampedToScreen(true)
 	f:SetMovable(true)
+	f:SetToplevel(true)
 	f:EnableMouse(true)
 	f:RegisterForDrag("LeftButton")
 	f:SetScript("OnDragStart", f.StartMoving)
@@ -126,6 +144,7 @@ local function makeWindow(name, title, x, widths)
 	w.close:SetPoint("TOPRIGHT", -1, -1)
 
 	f:SetScript("OnShow", function()
+		Follow(f, GameTooltip)
 		pin(f) -- a position saved by the layout cache may use another point
 		restart(w)
 	end)

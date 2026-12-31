@@ -6,8 +6,12 @@ local function stub()
 	return setmetatable({}, { __index = function() return function() end end })
 end
 
+GameTooltip = stub()
+GameTooltip.GetFrameLevel = function() return 1 end
+
 function CreateFrame(_, name)
 	local f = stub()
+	f.GetFrameLevel = GameTooltip.GetFrameLevel
 	f.scripts, f.strings = {}, {}
 	f.SetScript = function(self, k, v) self.scripts[k] = v end
 	f.CreateFontString = function()
